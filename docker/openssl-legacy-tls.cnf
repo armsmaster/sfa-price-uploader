@@ -1,0 +1,18 @@
+# Включается переменной SFA_LEGACY_TLS=1 (см. README → «Старый SQL Server: ошибка 0x2746»).
+# OpenSSL 3 по умолчанию не пускает TLS 1.0/1.1, а старые SQL Server (2008 R2 – 2014 без
+# обновлений) умеют только их: сервер сбрасывает соединение, драйвер пишет
+# «TCP Provider: Error code 0x2746». Этот файл разрешает TLS 1.0+ для процесса приложения.
+openssl_conf = openssl_init
+
+[openssl_init]
+ssl_conf = ssl_sect
+
+[ssl_sect]
+system_default = system_default_sect
+
+[system_default_sect]
+MinProtocol = TLSv1
+# TLS 1.0/1.1 в OpenSSL 3 работают только на уровне безопасности 0; ALL добавляет к DEFAULT
+# старые шифры вроде 3DES (DES-CBC3-SHA), которые бывают единственными у SQL Server 2005–2008.
+# RC4 в OpenSSL 3 нет совсем: серверу, который умеет только RC4, не поможет и это.
+CipherString = ALL:@SECLEVEL=0

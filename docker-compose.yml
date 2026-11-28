@@ -16,7 +16,7 @@ services:
         http_proxy: ${HTTP_PROXY:-}
         https_proxy: ${HTTPS_PROXY:-}
         no_proxy: ${NO_PROXY:-}
-    image: price-to-sfa:1.3.0
+    image: price-to-sfa:1.3.1
     container_name: price-to-sfa
     restart: unless-stopped
     init: true

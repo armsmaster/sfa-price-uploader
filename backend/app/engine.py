@@ -10,7 +10,7 @@ from typing import Any
 
 
 from .config import Config, Settings
-from .sfa import SfaWriter
+from .sfa import SfaWriter, describe
 from .sources import Snapshot, fetch_snapshot, make_client
 from .store import Store
 
@@ -247,7 +247,7 @@ class Engine:
                 message += ". Ошибки API: " + "; ".join(f"{k}: {v}" for k, v in errors.items())
         except Exception as e:  # noqa: BLE001 — любая ошибка должна попасть в журнал, а не уронить планировщик
             log.exception("Ошибка запуска %s", mode)
-            status, message = "error", f"{type(e).__name__}: {e}"
+            status, message = "error", describe(e)
 
         finished = local_now(s)
         counts = dict(Counter(c.status for c in cands))

@@ -78,7 +78,7 @@ function toast(msg, kind = '') {
   el.className = `toast ${kind}`;
   el.textContent = msg;
   $('#toasts').appendChild(el);
-  setTimeout(() => el.remove(), kind === 'err' ? 9000 : 4500);
+  setTimeout(() => el.remove(), (kind === 'err' ? 9000 : 4500) + Math.min(String(msg).length * 40, 12000));
 }
 
 function showErrors(title, list) {
@@ -256,7 +256,8 @@ function connCard() {
     <dl class="kv">
       <dt>API свопов</dt><dd>${apiState('swaps')}<div class="small muted mono">${esc(s.curves_api_url)}</div></dd>
       <dt>API CDS</dt><dd>${apiState('cds')}<div class="small muted mono">${esc(s.credit_api_url)}</div></dd>
-      <dt>SFA</dt><dd>${st.sfa.configured ? `<span class="mono small">${esc(st.sfa.conn)}</span>` : '<span class="missing">не задано (SFA_CONN_STR)</span>'}</dd>
+      <dt>SFA</dt><dd>${st.sfa.configured ? `<span class="mono small">${esc(st.sfa.conn)}</span>` : '<span class="missing">не задано (SFA_CONN_STR)</span>'}
+        ${st.sfa.legacy_tls ? '<div class="small muted">разрешены TLS 1.0/1.1 (SFA_LEGACY_TLS)</div>' : ''}</dd>
       ${st.kerberos ? `<dt>Kerberos</dt><dd>${krbBadge(st.kerberos)} <span class="mono small">${esc(st.kerberos.principal || 'учётка не задана')}</span>
         ${st.kerberos.needs_password ? `<div class="small missing">${esc(st.kerberos.problem_text)}</div>`
           : st.kerberos.last_error ? `<div class="small missing">${esc(st.kerberos.last_error)}</div>` : ''}</dd>` : ''}
@@ -435,6 +436,20 @@ function gotoKrb() {
     $('#krbPanel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     $('#krbPassword')?.focus({ preventScroll: true });
   }, 50);
+}
+
+async function sfaDiag() {
+  if (S.tab !== 'settings') setTab('settings');
+  const pre = $('#sfaDiag');
+  pre.hidden = false;
+  pre.textContent = 'Проверяю…';
+  pre.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  try {
+    const r = await api('/api/sfa/diag', { method: 'POST' });
+    pre.textContent = r.lines.join('\n');
+  } catch (e) {
+    pre.textContent = `Ошибка: ${e.message}`;
+  }
 }
 
 async function testSfa() {
@@ -773,7 +788,10 @@ function renderSettings() {
         <span class="lbl">Строка подключения</span>
         <div>${st?.sfa.configured ? `<code>${esc(st.sfa.conn)}</code>` : '<span class="missing">не задана</span>'}
           <div class="desc">Задаётся переменной окружения <code>SFA_CONN_STR</code> в файле <code>.env</code> и в экспорт не попадает. После изменения перезапустите контейнер.</div></div>
-        <span></span><div class="row"><button class="btn" data-act="test-sfa" ${st?.sfa.configured ? '' : 'disabled'}>Проверить подключение</button></div>
+        <span></span><div><div class="row"><button class="btn" data-act="test-sfa" ${st?.sfa.configured ? '' : 'disabled'}>Проверить подключение</button>
+          <button class="btn" data-act="sfa-diag" ${st?.sfa.configured ? '' : 'disabled'}>Диагностика</button></div>
+          <div class="desc">Диагностика по шагам проверяет имя сервера, порт, версию SQL Server и TLS — без входа и записи.</div>
+          <pre id="sfaDiag" class="mono small" hidden style="margin:10px 0 0;white-space:pre-wrap"></pre></div>
       </div>
     </div>
     ${krbPanel(st?.kerberos)}
@@ -1008,6 +1026,7 @@ function bind() {
     if (act === 'close-errors') hideErrors();
     else if (act === 'reload-catalog') loadCatalog();
     else if (act === 'test-sfa') testSfa();
+    else if (act === 'sfa-diag') sfaDiag();
     else if (act === 'kinit') kinit();
     else if (act === 'goto-krb') gotoKrb();
     else if (act === 'preview') doPreview(t.dataset.mode);

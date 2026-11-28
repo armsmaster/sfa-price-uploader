@@ -99,7 +99,13 @@ def _err(e: Exception) -> str:
     if isinstance(e, httpx.HTTPStatusError):
         return f"HTTP {e.response.status_code}: {e.response.text[:200]}"
     if isinstance(e, httpx.RequestError):
-        return f"{type(e).__name__}: {e} ({e.request.url})"
+        msg = f"{type(e).__name__}: {e} ({e.request.url})"
+        low = str(e).lower()
+        if any(x in low for x in ("no address associated", "name or service not known",
+                                  "temporary failure in name resolution", "nodename nor servname")):
+            msg += (" — это имя не находится в DNS изнутри контейнера. Если API работает на этом же "
+                    "компьютере, укажите адрес http://host.docker.internal:<порт>/...")
+        return msg
     return f"{type(e).__name__}: {e}"
 
 
