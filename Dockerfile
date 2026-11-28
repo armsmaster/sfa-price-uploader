@@ -41,6 +41,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 
 COPY backend/app ./app
 COPY frontend ./frontend
+COPY docker/openssl-legacy-tls.cnf /app/openssl-legacy-tls.cnf
 
 ENV DATA_DIR=/data \
     FRONTEND_DIR=/app/frontend \
@@ -51,4 +52,6 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=4)"
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+# SFA_LEGACY_TLS=1 — разрешить TLS 1.0/1.1 для старого SQL Server. OpenSSL читает настройки один раз
+# при старте процесса, поэтому OPENSSL_CONF выставляется здесь, до запуска Python.
+CMD ["sh", "-c", "case \"$SFA_LEGACY_TLS\" in 1|true|yes) export OPENSSL_CONF=/app/openssl-legacy-tls.cnf ;; esac; exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-access-log"]

@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.3.1"
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -39,7 +39,7 @@ from .config import CDS_FIELDS, SWAP_FIELDS, Config, validate  # noqa: E402
 from .engine import Engine, local_now  # noqa: E402
 from .kerberos import Kerberos  # noqa: E402
 from .scheduler import META_HISTORY_DATE, Scheduler  # noqa: E402
-from .sfa import SfaWriter, mask  # noqa: E402
+from .sfa import SfaWriter, describe, legacy_tls, mask  # noqa: E402
 from .sources import fetch_snapshot  # noqa: E402
 from .store import ConfigConflict, Store  # noqa: E402
 
@@ -146,7 +146,8 @@ def status() -> dict:
         "version": APP_VERSION,
         "now": local_now(s).isoformat(sep=" "),
         "dry_run": s.dry_run,
-        "sfa": {"configured": writer.configured, "conn": mask(writer.conn_str), "table": s.sfa_table},
+        "sfa": {"configured": writer.configured, "conn": mask(writer.conn_str), "table": s.sfa_table,
+                "legacy_tls": legacy_tls()},
         "kerberos": krb,
         "online": {"enabled": s.online_enabled, "interval_sec": s.online_interval_sec,
                    "market": s.online_market, **mode_state("online")},
@@ -239,7 +240,17 @@ async def sfa_test() -> dict:
         msg = await asyncio.to_thread(writer.test, table)
         return {"ok": True, "message": msg}
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "message": f"{type(e).__name__}: {e}"}
+        return {"ok": False, "message": describe(e)}
+
+
+@app.post("/api/sfa/diag")
+async def sfa_diag() -> dict:
+    """Пошаговая проверка пути до SFA: DNS, порт, версия SQL Server, TLS (без входа и записи)."""
+    import asyncio
+
+    from . import sfa_diag as diag
+
+    return {"lines": await asyncio.to_thread(diag.run, writer.conn_str)}
 
 
 @app.post("/api/kerberos/kinit")
