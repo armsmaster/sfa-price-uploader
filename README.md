@@ -26,22 +26,60 @@ docker compose up -d --build
   (`http://ИМЯ-ПК:8090/api/curves/public`) или `host.docker.internal`;
 - **рынок для истории**. Пока он не задан, история не отправляется.
 
-### Подключение к SFA: важно
+### Подключение к SFA
 
-Текущий скрипт подключается с `Trusted_Connection=yes` (доменная учётка Windows).
-**Из Linux-контейнера это без настройки Kerberos не работает.** Варианты:
+Текущий скрипт подключается с `Trusted_Connection=yes`, то есть под доменной учёткой Windows.
+Windows сама предъявляет SQL Server Kerberos-билет вошедшего пользователя. Контейнер в домене
+не состоит, поэтому есть три варианта:
 
-1. **SQL-логин** с правом `INSERT` в `importprice_cfa`: `UID=...;PWD=...` в `SFA_CONN_STR`.
-   Это самый простой путь для Docker.
-2. **Запуск без Docker** на Windows под своей учёткой, с `Trusted_Connection=yes`, как сейчас:
-   ```powershell
-   .\run-local.ps1
+1. **Kerberos в контейнере**: доменная учётка, как сейчас. Описано ниже.
+2. **SQL-логин** с правом `INSERT` в `importprice_cfa`: `UID=...;PWD=...` в `SFA_CONN_STR`,
+   переменные `KRB5_*` не задаются.
+3. **Без Docker** на Windows под своей учёткой: `.\run-local.ps1`. Код тот же, данные в `.\data`.
+
+Строка подключения задаётся только через `.env`, не хранится в конфигурации и не попадает
+в экспорт. Кнопка «Проверить SFA» подключается к базе и делает `SELECT TOP 0` из таблицы,
+ничего не записывая.
+
+#### Kerberos: доменная учётка из контейнера
+
+Контейнер сам получает билет по keytab-файлу учётки (`kinit`) и обновляет его раз в час.
+Драйвер с `Trusted_Connection=yes` берёт билет из того же кэша.
+
+1. В `.env`:
    ```
-   Код тот же, данные лежат в `.\data`.
+   SFA_CONN_STR=SERVER=sfa1.corp.example.ru,1433;DATABASE=adm_custom;Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=yes;
+   KRB5_PRINCIPAL=svc_price@CORP.EXAMPLE.RU
+   KRB5_KDC=
+   ```
+   - Сервер указывайте **полным именем** (FQDN): по нему драйвер ищет SPN `MSSQLSvc/<сервер>:1433`.
+   - Домен в `KRB5_PRINCIPAL` пишется **заглавными**.
+   - `KRB5_KDC` можно оставить пустым: контроллеры найдутся через DNS. Если DNS из контейнера
+     их не находит, перечислите контроллеры через пробел.
+2. Создайте keytab. Команда спросит пароль учётки, запишет в `./kerberos/sfa.keytab` только
+   ключ и сразу проверит `kinit`:
+   ```powershell
+   docker compose run --rm price-to-sfa python -m app.kerberos make-keytab svc_price@CORP.EXAMPLE.RU
+   ```
+   Если у учётки в домене не включён AES, добавьте `--rc4`.
+3. `docker compose up -d --build`. Статус билета виден на «Обзоре» и в «Настройках»;
+   там же кнопка «Обновить билет».
 
-Строка подключения задаётся только через `.env` (или переменную окружения), не хранится
-в конфигурации и не попадает в экспорт. Кнопка «Проверить SFA» подключается к базе
-и делает `SELECT TOP 0` из таблицы, ничего не записывая.
+Что важно знать:
+- **Учётку лучше взять сервисную** (с бессрочным паролем). После смены пароля keytab
+  перестаёт работать, его нужно пересоздать командой из шага 2.
+- **keytab — такой же секрет, как пароль.** Папка `kerberos/` исключена из git и из образа.
+- Вместо генерации можно положить готовый `krb5.conf` (например, от администраторов)
+  в `./kerberos/krb5.conf`: он используется вместо сгенерированного.
+- Диагностика из контейнера:
+  ```powershell
+  docker exec price-to-sfa klist
+  ```
+  ```powershell
+  docker exec price-to-sfa python -m app.kerberos check
+  ```
+  Ошибка `Server not found in Kerberos database` при подключении к SFA означает, что для имени
+  сервера нет SPN. Проверьте, что в `SERVER=` стоит полное имя.
 
 ## Маппинг инструментов
 
@@ -108,6 +146,7 @@ backend/app/
   engine.py     маппинг → кандидаты → сверка с памятью → отправка
   scheduler.py  онлайн-цикл и ежедневная история
   sfa.py        запись в MS SQL (mssql-python)
+  kerberos.py   kinit по keytab, обновление билета, CLI make-keytab/check
   store.py      SQLite
   main.py       HTTP API (/api/docs) и раздача фронтенда
 frontend/       index.html, app.js, style.css

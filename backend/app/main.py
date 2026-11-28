@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -37,6 +37,7 @@ _load_env_file()
 
 from .config import CDS_FIELDS, SWAP_FIELDS, Config, validate  # noqa: E402
 from .engine import Engine, local_now  # noqa: E402
+from .kerberos import Kerberos  # noqa: E402
 from .scheduler import META_HISTORY_DATE, Scheduler  # noqa: E402
 from .sfa import SfaWriter, mask  # noqa: E402
 from .sources import fetch_snapshot  # noqa: E402
@@ -53,6 +54,7 @@ store = Store(DATA_DIR / "app.db")
 writer = SfaWriter(os.getenv("SFA_CONN_STR"))
 engine = Engine(store, writer)
 scheduler = Scheduler(engine)
+kerberos = Kerberos()
 
 Mode = Literal["online", "history"]
 
@@ -71,13 +73,28 @@ def _ensure_config() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    import asyncio
+
     _ensure_config()
     store.purge()
+    krb_task = None
+    if kerberos.enabled:
+        try:
+            kerberos.setup()
+            log.info("Kerberos: %s, krb5.conf: %s", kerberos.principal, kerberos.config_source)
+            first_ok = await asyncio.to_thread(kerberos.kinit)
+        except Exception as e:  # noqa: BLE001 — приложение должно подняться, ошибка будет видна в UI
+            kerberos.last_error = f"{type(e).__name__}: {e}"
+            log.error("Kerberos: %s", kerberos.last_error)
+            first_ok = False
+        krb_task = asyncio.create_task(kerberos.loop(first_ok), name="kerberos")
     if os.getenv("SCHEDULER", "1") != "0":
         scheduler.start()
     log.info("price-to-sfa %s: данные в %s, SFA %s", APP_VERSION, DATA_DIR,
              "настроен" if writer.configured else "НЕ настроен (SFA_CONN_STR)")
     yield
+    if krb_task:
+        krb_task.cancel()
     await scheduler.stop()
     store.close()
 
@@ -111,6 +128,10 @@ def status() -> dict:
     _, warnings = validate(cfg)
     if not writer.configured:
         warnings.insert(0, "Не задана строка подключения к SFA (SFA_CONN_STR) — отправка невозможна")
+    krb = kerberos.status()
+    if krb and not krb["ticket"]:
+        warnings.insert(0, f"Kerberos: нет действующего билета для {krb['principal']}"
+                           + (f" — {krb['last_error']}" if krb["last_error"] else ""))
 
     def mode_state(mode: str) -> dict:
         st = engine.state[mode]
@@ -122,6 +143,7 @@ def status() -> dict:
         "now": local_now(s).isoformat(sep=" "),
         "dry_run": s.dry_run,
         "sfa": {"configured": writer.configured, "conn": mask(writer.conn_str), "table": s.sfa_table},
+        "kerberos": krb,
         "online": {"enabled": s.online_enabled, "interval_sec": s.online_interval_sec,
                    "market": s.online_market, **mode_state("online")},
         "history": {"enabled": s.history_enabled, "time": s.history_time, "days": s.history_days,
@@ -203,11 +225,24 @@ async def sfa_test() -> dict:
     import asyncio
 
     table = engine.config().settings.sfa_table
+    if kerberos.enabled and not await asyncio.to_thread(kerberos.has_ticket):
+        if not await asyncio.to_thread(kerberos.kinit):
+            return {"ok": False, "message": f"Kerberos: нет билета — {kerberos.last_error}"}
     try:
         msg = await asyncio.to_thread(writer.test, table)
         return {"ok": True, "message": msg}
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "message": f"{type(e).__name__}: {e}"}
+
+
+@app.post("/api/kerberos/kinit")
+async def kerberos_kinit() -> dict:
+    import asyncio
+
+    if not kerberos.enabled:
+        raise HTTPException(400, "Kerberos не включён (KRB5_PRINCIPAL не задан)")
+    ok = await asyncio.to_thread(kerberos.kinit)
+    return {"ok": ok, "status": kerberos.status()}
 
 
 # ---- журнал и память отправок -----------------------------------------------

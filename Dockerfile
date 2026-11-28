@@ -5,9 +5,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     TZ=Europe/Moscow
 
-# Системные библиотеки, нужные драйверу mssql-python на Linux
+# Системные библиотеки драйвера mssql-python на Linux + клиент Kerberos (kinit, klist, ktutil)
+# для доменной авторизации в SFA (Trusted_Connection=yes)
 RUN apt-get update \
- && apt-get install -y --no-install-recommends libltdl7 libkrb5-3 libgssapi-krb5-2 \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      libltdl7 libkrb5-3 libgssapi-krb5-2 krb5-user \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -18,7 +20,8 @@ COPY backend/app ./app
 COPY frontend ./frontend
 
 ENV DATA_DIR=/data \
-    FRONTEND_DIR=/app/frontend
+    FRONTEND_DIR=/app/frontend \
+    KRB5CCNAME=FILE:/tmp/krb5cc_price_to_sfa
 VOLUME ["/data"]
 EXPOSE 8000
 
