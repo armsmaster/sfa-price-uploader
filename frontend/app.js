@@ -256,11 +256,14 @@ function connCard() {
       <dt>API свопов</dt><dd>${apiState('swaps')}<div class="small muted mono">${esc(s.curves_api_url)}</div></dd>
       <dt>API CDS</dt><dd>${apiState('cds')}<div class="small muted mono">${esc(s.credit_api_url)}</div></dd>
       <dt>SFA</dt><dd>${st.sfa.configured ? `<span class="mono small">${esc(st.sfa.conn)}</span>` : '<span class="missing">не задано (SFA_CONN_STR)</span>'}</dd>
+      ${st.kerberos ? `<dt>Kerberos</dt><dd>${krbBadge(st.kerberos)} <span class="mono small">${esc(st.kerberos.principal)}</span>
+        ${st.kerberos.last_error ? `<div class="small missing">${esc(st.kerberos.last_error)}</div>` : ''}</dd>` : ''}
       <dt>Маппинг</dt><dd>${st.groups} групп, ${st.instruments} инструментов</dd>
     </dl>
     <div class="card-actions">
       <button class="btn" data-act="reload-catalog">Проверить API</button>
       <button class="btn" data-act="test-sfa" ${st.sfa.configured ? '' : 'disabled'}>Проверить SFA</button>
+      ${st.kerberos ? '<button class="btn" data-act="kinit">Обновить билет</button>' : ''}
     </div>
   </div>`;
 }
@@ -343,6 +346,19 @@ async function runNow(mode) {
   S.busy[mode] = false;
   await refreshStatus();
   if (S.preview && S.preview.mode === mode) doPreview(mode);
+}
+
+const krbBadge = (k) => (k.ticket ? badge('ok', 'билет есть') : badge('error', 'нет билета'));
+
+async function kinit() {
+  try {
+    const r = await api('/api/kerberos/kinit', { method: 'POST' });
+    toast(r.ok ? 'Kerberos: билет получен' : `Kerberos: ${r.status.last_error}`, r.ok ? 'ok' : 'err');
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+  await refreshStatus();
+  if (S.tab === 'settings') renderSettings();
 }
 
 async function testSfa() {
@@ -677,7 +693,9 @@ function renderSettings() {
         <span class="lbl">Строка подключения</span>
         <div>${st?.sfa.configured ? `<code>${esc(st.sfa.conn)}</code>` : '<span class="missing">не задана</span>'}
           <div class="desc">Задаётся переменной окружения <code>SFA_CONN_STR</code> в файле <code>.env</code> и в экспорт не попадает. После изменения перезапустите контейнер.</div></div>
-        <span></span><div><button class="btn" data-act="test-sfa" ${st?.sfa.configured ? '' : 'disabled'}>Проверить подключение</button></div>
+        ${krbSettings(st?.kerberos)}
+        <span></span><div class="row"><button class="btn" data-act="test-sfa" ${st?.sfa.configured ? '' : 'disabled'}>Проверить подключение</button>
+          ${st?.kerberos ? '<button class="btn" data-act="kinit">Обновить билет Kerberos</button>' : ''}</div>
       </div>
     </div>
     <div class="panel"><h2>Экспорт и импорт</h2>
@@ -688,6 +706,23 @@ function renderSettings() {
       </div>
     </div>
   </div>`;
+}
+
+function krbSettings(k) {
+  if (!k) {
+    return `<span class="lbl">Kerberos</span><div><span class="muted">выключен</span>
+      <div class="desc">Для входа в SFA под доменной учёткой из Docker задайте <code>KRB5_PRINCIPAL</code> и положите keytab — см. README.</div></div>`;
+  }
+  return `<span class="lbl">Kerberos</span><div>
+      <div>${krbBadge(k)} <code>${esc(k.principal)}</code></div>
+      <dl class="kv small" style="margin:8px 0 0">
+        <dt>keytab</dt><dd><code>${esc(k.keytab)}</code>${k.keytab_found ? '' : ' <span class="missing">не найден</span>'}</dd>
+        <dt>krb5.conf</dt><dd>${esc(k.config || '—')}</dd>
+        <dt>Последний kinit</dt><dd>${fmtDT(k.last_ok_at)}, обновление каждые ${k.refresh_min} мин</dd>
+        ${k.last_error ? `<dt>Ошибка</dt><dd class="missing">${esc(k.last_error)}</dd>` : ''}
+      </dl>
+      ${k.tickets && k.tickets.length ? `<pre class="mono small" style="margin:8px 0 0;white-space:pre-wrap">${esc(k.tickets.join('\n'))}</pre>` : ''}
+    </div>`;
 }
 
 function settingsInput(e) {
@@ -858,6 +893,7 @@ function bind() {
     if (act === 'close-errors') hideErrors();
     else if (act === 'reload-catalog') loadCatalog();
     else if (act === 'test-sfa') testSfa();
+    else if (act === 'kinit') kinit();
     else if (act === 'preview') doPreview(t.dataset.mode);
     else if (act === 'run') runNow(t.dataset.mode);
     else if (act === 'close-preview') { S.preview = null; renderPreview(); }

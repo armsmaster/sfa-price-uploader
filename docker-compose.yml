@@ -1,9 +1,10 @@
 services:
   price-to-sfa:
     build: .
-    image: price-to-sfa:1.0.0
+    image: price-to-sfa:1.1.0
     container_name: price-to-sfa
     restart: unless-stopped
+    init: true
     env_file: .env
     environment:
       TZ: Europe/Moscow
@@ -12,5 +13,6 @@ services:
       - "127.0.0.1:${APP_PORT:-8097}:8000"
     volumes:
       - ./data:/data          # SQLite: конфигурация, память отправок, журнал
+      - ./kerberos:/kerberos  # keytab (и при желании свой krb5.conf) для доменной авторизации
     extra_hosts:
       - "host.docker.internal:host-gateway"
