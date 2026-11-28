@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -54,7 +54,7 @@ store = Store(DATA_DIR / "app.db")
 writer = SfaWriter(os.getenv("SFA_CONN_STR"))
 engine = Engine(store, writer)
 scheduler = Scheduler(engine)
-kerberos = Kerberos()
+kerberos = Kerberos(os.getenv("SFA_CONN_STR"))
 
 Mode = Literal["online", "history"]
 
@@ -81,8 +81,14 @@ async def lifespan(_: FastAPI):
     if kerberos.enabled:
         try:
             kerberos.setup()
-            log.info("Kerberos: %s, krb5.conf: %s", kerberos.principal, kerberos.config_source)
-            first_ok = await asyncio.to_thread(kerberos.kinit)
+            log.info("Kerberos: %s, krb5.conf: %s", kerberos.principal or "учётка не задана",
+                     kerberos.config_source)
+            problem = kerberos.problem()
+            if problem:  # пароль ещё не введён или старый уже не подходит — в домен не стучимся
+                log.warning("Kerberos: %s", problem[1])
+                first_ok = False
+            else:
+                first_ok = await asyncio.to_thread(kerberos.kinit)
         except Exception as e:  # noqa: BLE001 — приложение должно подняться, ошибка будет видна в UI
             kerberos.last_error = f"{type(e).__name__}: {e}"
             log.error("Kerberos: %s", kerberos.last_error)
@@ -128,10 +134,8 @@ def status() -> dict:
     _, warnings = validate(cfg)
     if not writer.configured:
         warnings.insert(0, "Не задана строка подключения к SFA (SFA_CONN_STR) — отправка невозможна")
-    krb = kerberos.status()
-    if krb and not krb["ticket"]:
-        warnings.insert(0, f"Kerberos: нет действующего билета для {krb['principal']}"
-                           + (f" — {krb['last_error']}" if krb["last_error"] else ""))
+    # состояние Kerberos (пароль, билет, напоминание) UI показывает отдельной плашкой
+    krb = kerberos.status(s.kerberos_password_days, s.kerberos_warn_days)
 
     def mode_state(mode: str) -> dict:
         st = engine.state[mode]
@@ -226,6 +230,9 @@ async def sfa_test() -> dict:
 
     table = engine.config().settings.sfa_table
     if kerberos.enabled and not await asyncio.to_thread(kerberos.has_ticket):
+        problem = kerberos.problem()
+        if problem:
+            return {"ok": False, "message": f"Kerberos: {problem[1]}"}
         if not await asyncio.to_thread(kerberos.kinit):
             return {"ok": False, "message": f"Kerberos: нет билета — {kerberos.last_error}"}
     try:
@@ -240,9 +247,32 @@ async def kerberos_kinit() -> dict:
     import asyncio
 
     if not kerberos.enabled:
-        raise HTTPException(400, "Kerberos не включён (KRB5_PRINCIPAL не задан)")
-    ok = await asyncio.to_thread(kerberos.kinit)
-    return {"ok": ok, "status": kerberos.status()}
+        raise HTTPException(400, "Kerberos не включён: в SFA_CONN_STR нет Trusted_Connection=yes")
+    s = engine.config().settings
+    ok = await asyncio.to_thread(kerberos.kinit, True)  # ручная попытка — одна, даже после ошибки пароля
+    return {"ok": ok, "message": None if ok else kerberos.last_error,
+            "status": kerberos.status(s.kerberos_password_days, s.kerberos_warn_days)}
+
+
+@app.post("/api/kerberos/credentials")
+async def kerberos_credentials(payload: dict = Body(...)) -> dict:
+    """Пароль доменной учётки → keytab. Пароль не сохраняется, не логируется и не возвращается.
+    Тело разбирается вручную, чтобы ошибка валидации не отразила пароль в ответе."""
+    import asyncio
+    from datetime import date
+
+    if not kerberos.enabled:
+        raise HTTPException(400, "Kerberos не включён: в SFA_CONN_STR нет Trusted_Connection=yes")
+    principal = payload.get("principal") if isinstance(payload.get("principal"), str) else ""
+    password = payload.get("password") if isinstance(payload.get("password"), str) else ""
+    changed_raw = payload.get("changed_on") or None
+    try:
+        changed = date.fromisoformat(changed_raw) if isinstance(changed_raw, str) else None
+    except ValueError:
+        return {"ok": False, "message": "Дата смены пароля должна быть в формате ГГГГ-ММ-ДД"}
+    res = await asyncio.to_thread(kerberos.set_password, principal, password, changed)
+    s = engine.config().settings
+    return {**res, "status": kerberos.status(s.kerberos_password_days, s.kerberos_warn_days)}
 
 
 # ---- журнал и память отправок -----------------------------------------------

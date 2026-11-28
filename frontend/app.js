@@ -141,6 +141,7 @@ async function refreshStatus() {
     pill.className = `pill ${S.status.dry_run ? 'dry' : 'live'}`;
     pill.textContent = S.status.dry_run ? 'Тестовый режим' : 'Боевой режим';
   }
+  renderAlerts();
   if (S.tab === 'overview') renderOverviewTop();
 }
 
@@ -256,14 +257,16 @@ function connCard() {
       <dt>API свопов</dt><dd>${apiState('swaps')}<div class="small muted mono">${esc(s.curves_api_url)}</div></dd>
       <dt>API CDS</dt><dd>${apiState('cds')}<div class="small muted mono">${esc(s.credit_api_url)}</div></dd>
       <dt>SFA</dt><dd>${st.sfa.configured ? `<span class="mono small">${esc(st.sfa.conn)}</span>` : '<span class="missing">не задано (SFA_CONN_STR)</span>'}</dd>
-      ${st.kerberos ? `<dt>Kerberos</dt><dd>${krbBadge(st.kerberos)} <span class="mono small">${esc(st.kerberos.principal)}</span>
-        ${st.kerberos.last_error ? `<div class="small missing">${esc(st.kerberos.last_error)}</div>` : ''}</dd>` : ''}
+      ${st.kerberos ? `<dt>Kerberos</dt><dd>${krbBadge(st.kerberos)} <span class="mono small">${esc(st.kerberos.principal || 'учётка не задана')}</span>
+        ${st.kerberos.needs_password ? `<div class="small missing">${esc(st.kerberos.problem_text)}</div>`
+          : st.kerberos.last_error ? `<div class="small missing">${esc(st.kerberos.last_error)}</div>` : ''}</dd>` : ''}
       <dt>Маппинг</dt><dd>${st.groups} групп, ${st.instruments} инструментов</dd>
     </dl>
     <div class="card-actions">
       <button class="btn" data-act="reload-catalog">Проверить API</button>
       <button class="btn" data-act="test-sfa" ${st.sfa.configured ? '' : 'disabled'}>Проверить SFA</button>
-      ${st.kerberos ? '<button class="btn" data-act="kinit">Обновить билет</button>' : ''}
+      ${st.kerberos ? (st.kerberos.needs_password ? '<button class="btn primary" data-act="goto-krb">Ввести пароль</button>'
+        : '<button class="btn" data-act="kinit">Обновить билет</button>') : ''}
     </div>
   </div>`;
 }
@@ -349,16 +352,89 @@ async function runNow(mode) {
 }
 
 const krbBadge = (k) => (k.ticket ? badge('ok', 'билет есть') : badge('error', 'нет билета'));
+const PW_BADGE = { ok: ['ok', 'в порядке'], soon: ['warning', 'скоро менять'], due: ['error', 'пора менять'] };
+
+function pwText(p) {
+  if (!p || p.level === 'off') return 'напоминание о смене пароля выключено';
+  if (p.level === 'unknown') return 'дата смены пароля неизвестна — введите пароль здесь, и напоминание заработает';
+  const left = p.days_left;
+  const when = left > 0 ? `осталось ${left} дн.` : left === 0 ? 'срок сегодня' : `срок прошёл ${-left} дн. назад`;
+  return `сменён ${fmtDT(p.changed_on)} (${p.age_days} дн. назад), плановая смена до ${fmtDT(p.due_on)}: ${when}`;
+}
+
+/** Плашка под шапкой на всех вкладках: пароль сменился, нет билета, пора менять пароль. */
+function renderAlerts() {
+  const el = $('#alerts');
+  const k = S.status && S.status.kerberos;
+  let html = '';
+  if (k) {
+    const btn = '<button class="btn small" data-act="goto-krb">Ввести пароль</button>';
+    const p = k.password || {};
+    if (k.needs_password) {
+      html = `<div class="alert err"><span><b>Доменная учётка.</b> ${esc(k.problem_text)}
+        ${k.ticket ? 'Текущий билет ещё действует — отправка в SFA пока идёт.' : 'Без билета отправка в SFA не работает.'}</span>${btn}</div>`;
+    } else if (!k.ticket) {
+      html = `<div class="alert err"><span><b>Kerberos:</b> нет действующего билета${k.last_error ? ` — ${esc(k.last_error)}` : ''}.
+        Повтор раз в минуту.</span><button class="btn small" data-act="kinit">Повторить сейчас</button></div>`;
+    } else if (p.level === 'due') {
+      html = `<div class="alert err"><span><b>Пароль доменной учётки:</b> плановый срок смены прошёл (${fmtDT(p.due_on)}).
+        Смените пароль в домене и введите новый здесь — иначе отправка остановится, когда старый перестанет действовать.</span>${btn}</div>`;
+    } else if (p.level === 'soon') {
+      html = `<div class="alert warn"><span><b>Пароль доменной учётки:</b> плановая смена через ${p.days_left} дн. (до ${fmtDT(p.due_on)}).
+        После смены введите новый пароль здесь.</span>${btn}</div>`;
+    }
+  }
+  el.innerHTML = html;
+  el.hidden = !html;
+}
 
 async function kinit() {
   try {
     const r = await api('/api/kerberos/kinit', { method: 'POST' });
-    toast(r.ok ? 'Kerberos: билет получен' : `Kerberos: ${r.status.last_error}`, r.ok ? 'ok' : 'err');
+    toast(r.ok ? 'Kerberos: билет получен' : `Kerberos: ${r.message || 'вход не выполнен'}`, r.ok ? 'ok' : 'err');
   } catch (e) {
     toast(e.message, 'err');
   }
   await refreshStatus();
   if (S.tab === 'settings') renderSettings();
+}
+
+async function saveKrb() {
+  const pwd = $('#krbPassword');
+  const msg = $('#krbMsg');
+  const btn = $('#krbSubmit');
+  if (!pwd.value) { msg.className = 'small missing'; msg.textContent = 'Введите пароль'; pwd.focus(); return; }
+  btn.disabled = true;
+  msg.className = 'small muted';
+  msg.innerHTML = '<span class="spin"></span> Проверяю вход в домен…';
+  let r;
+  try {
+    r = await api('/api/kerberos/credentials', {
+      method: 'POST',
+      body: { principal: $('#krbPrincipal').value.trim(), password: pwd.value, changed_on: $('#krbChanged').value || null },
+    });
+  } catch (e) {
+    r = { ok: false, message: e.message };
+  }
+  pwd.value = '';
+  if (r.ok) {
+    toast(r.message, 'ok');
+    await refreshStatus();
+    renderSettings();
+    return;
+  }
+  btn.disabled = false;
+  msg.className = 'small missing';
+  msg.textContent = r.message;
+  pwd.focus();
+}
+
+function gotoKrb() {
+  setTab('settings');
+  setTimeout(() => {
+    $('#krbPanel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    $('#krbPassword')?.focus({ preventScroll: true });
+  }, 50);
 }
 
 async function testSfa() {
@@ -656,6 +732,9 @@ const SETTINGS_FORM = [
   { k: 'history_days', t: 'int', label: 'Глубина, дней', min: 1, max: 60, desc: 'Включая сегодня: 7 — сегодня и шесть предыдущих дней. Цена уходит с датой кривой (as_of_date), в 00:00.' },
   { k: 'history_market', label: 'Рынок (market)', desc: 'Отдельный рынок для исторических цен' },
   { k: 'history_send_stale', t: 'bool', label: 'Заполнять дни без кривой', desc: 'Если за дату кривая не строилась (выходной, праздник), отправить на эту дату последнюю более раннюю цену. По умолчанию такие дни пропускаются.' },
+  { section: 'Пароль доменной учётки (Kerberos)', krbOnly: true },
+  { k: 'kerberos_password_days', t: 'int', krbOnly: true, label: 'Срок действия пароля, дней', min: 0, max: 3650, desc: 'Как часто домен требует менять пароль. От даты смены считается напоминание; 0 — не напоминать.' },
+  { k: 'kerberos_warn_days', t: 'int', krbOnly: true, label: 'Предупреждать за, дней', min: 0, max: 90, desc: 'За сколько дней до плановой смены показывать жёлтую плашку.' },
   { section: 'Базовые наборы сроков' },
   { k: 'tenors_irs', t: 'tenors', label: 'Процентные свопы', desc: 'Через пробел. Используется кнопкой «Сформировать из базовых сроков».' },
   { k: 'tenors_cds', t: 'tenors', label: 'CDS' },
@@ -676,6 +755,7 @@ function renderSettings() {
   const parts = [];
   let open = false;
   for (const f of SETTINGS_FORM) {
+    if (f.krbOnly && !(st && st.kerberos)) continue;
     if (f.section) {
       if (open) parts.push('</div></div>');
       parts.push(`<div class="panel"><h2>${esc(f.section)}</h2><div class="form">`);
@@ -693,11 +773,10 @@ function renderSettings() {
         <span class="lbl">Строка подключения</span>
         <div>${st?.sfa.configured ? `<code>${esc(st.sfa.conn)}</code>` : '<span class="missing">не задана</span>'}
           <div class="desc">Задаётся переменной окружения <code>SFA_CONN_STR</code> в файле <code>.env</code> и в экспорт не попадает. После изменения перезапустите контейнер.</div></div>
-        ${krbSettings(st?.kerberos)}
-        <span></span><div class="row"><button class="btn" data-act="test-sfa" ${st?.sfa.configured ? '' : 'disabled'}>Проверить подключение</button>
-          ${st?.kerberos ? '<button class="btn" data-act="kinit">Обновить билет Kerberos</button>' : ''}</div>
+        <span></span><div class="row"><button class="btn" data-act="test-sfa" ${st?.sfa.configured ? '' : 'disabled'}>Проверить подключение</button></div>
       </div>
     </div>
+    ${krbPanel(st?.kerberos)}
     <div class="panel"><h2>Экспорт и импорт</h2>
       <p class="hint" style="margin-top:0">Файл содержит все настройки и маппинг (без паролей). Импорт полностью заменяет текущую конфигурацию.</p>
       <div class="row">
@@ -708,21 +787,57 @@ function renderSettings() {
   </div>`;
 }
 
-function krbSettings(k) {
+function todayIso() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function krbPanel(k) {
   if (!k) {
-    return `<span class="lbl">Kerberos</span><div><span class="muted">выключен</span>
-      <div class="desc">Для входа в SFA под доменной учёткой из Docker задайте <code>KRB5_PRINCIPAL</code> и положите keytab — см. README.</div></div>`;
+    return `<div class="panel" id="krbPanel"><h2>Доменная учётка (Kerberos)</h2>
+      <p class="hint" style="margin:0">Выключено: в <code>SFA_CONN_STR</code> нет <code>Trusted_Connection=yes</code>.
+      Если к SFA подключаетесь под SQL-логином, Kerberos не нужен.</p></div>`;
   }
-  return `<span class="lbl">Kerberos</span><div>
-      <div>${krbBadge(k)} <code>${esc(k.principal)}</code></div>
+  const p = k.password || {};
+  const pb = PW_BADGE[p.level];
+  const today = todayIso();
+  return `<div class="panel" id="krbPanel"><h2>Доменная учётка (Kerberos)</h2>
+    ${k.needs_password ? `<div class="banner err">${esc(k.problem_text)}</div>` : ''}
+    <div class="form">
+      <span class="lbl">Состояние</span>
+      <div>${krbBadge(k)} ${k.principal ? `<code>${esc(k.principal)}</code>` : '<span class="missing">учётка не задана</span>'}
+        ${k.notice ? `<div class="desc">Сообщение домена: ${esc(k.notice)}</div>` : ''}</div>
+      <span class="lbl">Пароль</span>
+      <div>${k.needs_password && k.keytab_found
+        ? '<span class="muted">дата смены обновится, когда вы введёте новый пароль</span>'
+        : `${pb ? `${badge(pb[0], pb[1])} ` : ''}${esc(pwText(p))}`}</div>
+    </div>
+    <form id="krbForm" class="form" autocomplete="off" style="margin-top:16px">
+      <label class="lbl" for="krbPrincipal">Учётка</label>
+      <div><input type="text" id="krbPrincipal" value="${esc(k.principal || '')}" placeholder="ivanov@CORP.EXAMPLE.RU" autocomplete="off" spellcheck="false">
+        <div class="desc">С доменом полностью: <code>ivanov@CORP.EXAMPLE.RU</code>.</div></div>
+      <label class="lbl" for="krbPassword">${k.needs_password || !k.keytab_found ? 'Пароль' : 'Новый пароль'}</label>
+      <div><input type="password" id="krbPassword" autocomplete="new-password">
+        <div class="desc">Пароль не сохраняется: по нему строится ключ (keytab), и приложение сразу проверяет вход в домен.
+          Неверный пароль засчитывается домену как неудачная попытка входа.</div></div>
+      <label class="lbl" for="krbChanged">Пароль сменён в домене</label>
+      <div><input type="date" id="krbChanged" value="${today}" max="${today}">
+        <div class="desc">От этой даты считается срок до следующей смены. Если вводите пароль, сменённый раньше, укажите ту дату.</div></div>
+      <span></span>
+      <div class="row"><button class="btn primary" type="submit" id="krbSubmit">Сохранить пароль и получить билет</button>
+        <span id="krbMsg" class="small"></span></div>
+    </form>
+    <details style="margin-top:16px"><summary class="hint">Подробности</summary>
       <dl class="kv small" style="margin:8px 0 0">
-        <dt>keytab</dt><dd><code>${esc(k.keytab)}</code>${k.keytab_found ? '' : ' <span class="missing">не найден</span>'}</dd>
+        <dt>keytab</dt><dd><code>${esc(k.keytab)}</code>${k.keytab_found ? '' : ' <span class="missing">ещё не создан</span>'}</dd>
         <dt>krb5.conf</dt><dd>${esc(k.config || '—')}</dd>
         <dt>Последний kinit</dt><dd>${fmtDT(k.last_ok_at)}, обновление каждые ${k.refresh_min} мин</dd>
-        ${k.last_error ? `<dt>Ошибка</dt><dd class="missing">${esc(k.last_error)}</dd>` : ''}
+        ${k.last_error ? `<dt>Последняя ошибка</dt><dd class="missing">${esc(k.last_error)}</dd>` : ''}
       </dl>
       ${k.tickets && k.tickets.length ? `<pre class="mono small" style="margin:8px 0 0;white-space:pre-wrap">${esc(k.tickets.join('\n'))}</pre>` : ''}
-    </div>`;
+      <button class="btn small" type="button" data-act="kinit" style="margin-top:8px">Проверить вход сейчас</button>
+    </details>
+  </div>`;
 }
 
 function settingsInput(e) {
@@ -894,6 +1009,7 @@ function bind() {
     else if (act === 'reload-catalog') loadCatalog();
     else if (act === 'test-sfa') testSfa();
     else if (act === 'kinit') kinit();
+    else if (act === 'goto-krb') gotoKrb();
     else if (act === 'preview') doPreview(t.dataset.mode);
     else if (act === 'run') runNow(t.dataset.mode);
     else if (act === 'close-preview') { S.preview = null; renderPreview(); }
@@ -918,6 +1034,7 @@ function bind() {
   const set = $('#tab-settings');
   set.addEventListener('input', settingsInput);
   set.addEventListener('change', settingsInput);
+  set.addEventListener('submit', (e) => { if (e.target.id === 'krbForm') { e.preventDefault(); saveKrb(); } });
   $('#importFile').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) importConfig(f); });
 
   const lg = $('#tab-log');

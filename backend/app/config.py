@@ -84,6 +84,10 @@ class Settings(BaseModel):
     history_market: str = ""
     history_send_stale: bool = False
 
+    # напоминание о плановой смене пароля доменной учётки (Kerberos); 0 — не напоминать
+    kerberos_password_days: int = Field(90, ge=0, le=3650)
+    kerberos_warn_days: int = Field(7, ge=0, le=90)
+
     tenors_irs: list[str] = Field(default_factory=lambda: list(DEFAULT_IRS_TENORS))
     tenors_cds: list[str] = Field(default_factory=lambda: list(DEFAULT_CDS_TENORS))
 
