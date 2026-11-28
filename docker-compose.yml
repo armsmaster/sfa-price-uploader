@@ -1,0 +1,16 @@
+services:
+  price-to-sfa:
+    build: .
+    image: price-to-sfa:1.0.0
+    container_name: price-to-sfa
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      TZ: Europe/Moscow
+    ports:
+      # Только с этого компьютера. Чтобы открыть UI коллегам, уберите "127.0.0.1:".
+      - "127.0.0.1:${APP_PORT:-8097}:8000"
+    volumes:
+      - ./data:/data          # SQLite: конфигурация, память отправок, журнал
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
