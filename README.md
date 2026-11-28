@@ -26,6 +26,61 @@ docker compose up -d --build
   (`http://ИМЯ-ПК:8090/api/curves/public`) или `host.docker.internal`;
 - **рынок для истории**. Пока он не задан, история не отправляется.
 
+### Корпоративный контур: зеркала и прокси
+
+Сборке образа нужны три внешних источника: базовый образ `python:3.12.8-slim` с Docker Hub,
+пакеты Debian (`apt`: библиотеки драйвера SQL Server и клиент Kerberos) и пакеты PyPI.
+npm проекту не нужен: фронтенд на чистом JS без сборки. Всё задаётся в `.env`:
+
+```env
+# Nexus docker-proxy / Harbor proxy-cache
+DOCKERHUB_MIRROR=nexus.corp.local:8443/dockerhub
+# Nexus apt-proxy для Debian bookworm
+DEBIAN_MIRROR=https://nexus.corp.local/repository/debian-proxy
+DEBIAN_SECURITY_MIRROR=https://nexus.corp.local/repository/debian-security-proxy
+PIP_INDEX_URL=https://nexus.corp.local/repository/pypi-proxy/simple
+PIP_TRUSTED_HOST=nexus.corp.local   # только если сертификат не доверенный
+```
+
+Итоговое имя базового образа: `${DOCKERHUB_MIRROR}/library/python:3.12.8-slim`.
+Если зеркала Debian нет, `apt` можно пустить через прокси (ниже) — тогда `DEBIAN_MIRROR` не задавайте.
+
+**Прокси для выхода в интернет** при сборке:
+
+```env
+HTTP_PROXY=http://proxy.corp.local:3128
+HTTPS_PROXY=http://proxy.corp.local:3128
+NO_PROXY=localhost,127.0.0.1,.corp.local
+```
+
+- переменные уходят в сборку как стандартные build-args Docker и в слоях образа не сохраняются;
+- если всё берётся из внутренних зеркал, прокси при сборке не нужен — оставьте пустым;
+- **в `NO_PROXY` обязательно домен зеркал** (`.corp.local`), иначе pip и apt пойдут к Nexus
+  через прокси;
+- прокси должен быть доступен **изнутри контейнера**: `127.0.0.1` там — сам контейнер;
+  для прокси на вашей машине (cntlm, px) используйте `host.docker.internal`;
+- прокси для `docker pull` настраивается в самом Docker Desktop (Settings → Resources → Proxies).
+
+**В работе приложению интернет не нужен**: оно ходит только к API цен, в SFA и к контроллерам
+домена (Kerberos идёт напрямую по порту 88, не через HTTP-прокси). Docker Desktop подставляет
+свой прокси в контейнеры, поэтому запросы к API цен по умолчанию идут **мимо прокси** —
+иначе обращение к соседнему компьютеру ушло бы в корпоративный прокси. Если API доступны
+только через прокси, задайте `API_USE_PROXY=1` (тогда учитываются `HTTP(S)_PROXY` и `NO_PROXY`
+из окружения контейнера).
+
+Типовая ошибка сборки:
+
+```
+WARNING: Retrying ... ProxyError('Cannot connect to proxy.' ...): /repository/pypi-proxy/simple/fastapi/
+```
+
+pip идёт к зеркалу через недоступный прокси: добавьте домен зеркала в `NO_PROXY`
+(или очистите `HTTP_PROXY`/`HTTPS_PROXY`) и повторите `docker compose up -d --build`.
+Для `apt` аналогичная ошибка — `Could not connect to proxy` или `Unable to connect to deb.debian.org`:
+задайте `DEBIAN_MIRROR` или прокси.
+
+`run-local.ps1` (запуск без Docker) тоже берёт `PIP_INDEX_URL`, `PIP_TRUSTED_HOST` и прокси из `.env`.
+
 ### Подключение к SFA
 
 Текущий скрипт подключается с `Trusted_Connection=yes`, то есть под доменной учёткой Windows.

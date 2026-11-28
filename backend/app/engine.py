@@ -8,11 +8,10 @@ from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
 
-import httpx
 
 from .config import Config, Settings
 from .sfa import SfaWriter
-from .sources import TIMEOUT, Snapshot, fetch_snapshot
+from .sources import Snapshot, fetch_snapshot, make_client
 from .store import Store
 
 log = logging.getLogger("price_to_sfa")
@@ -171,7 +170,7 @@ class Engine:
         info: dict[str, Any] = {"now": now.isoformat(sep=" ")}
         if not sources:
             return [], {}, info
-        async with httpx.AsyncClient(timeout=TIMEOUT) as client:
+        async with make_client() as client:
             if mode == "online":
                 snap = await fetch_snapshot(s, None, sources, client)
                 cands = build_candidates(cfg, snap, mode="online", day=now, day_key=ONLINE_KEY,
