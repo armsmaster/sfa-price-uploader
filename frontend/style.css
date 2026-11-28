@@ -105,7 +105,7 @@ main { padding: 20px; max-width: 1400px; margin: 0 auto; }
 .btn.ghost { background: none; border-color: transparent; }
 .btn.small { padding: 3px 8px; font-size: 12px; }
 .btn.icon { padding: 2px 7px; line-height: 1; }
-input[type=text], input[type=number], input[type=time], input[type=search], select, textarea {
+input[type=text], input[type=number], input[type=time], input[type=date], input[type=password], input[type=search], select, textarea {
   font: inherit; font-size: 13px; color: var(--text); background: var(--panel);
   border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; min-width: 0;
 }
@@ -128,6 +128,17 @@ label.check { display: inline-flex; gap: 6px; align-items: center; cursor: point
 .banner.dry { background: var(--dry-soft); color: var(--dry); }
 .banner.live { background: var(--ok-soft); color: var(--ok); }
 .banner.warn { background: var(--warn-soft); color: var(--warn); }
+.banner.err { background: var(--err-soft); color: var(--err); }
+.alerts { max-width: 1400px; margin: 16px auto 0; padding: 0 20px; }
+.alert {
+  display: flex; gap: 12px; align-items: center; justify-content: space-between;
+  padding: 10px 14px; border-radius: var(--radius); border: 1px solid;
+}
+.alert.err { background: var(--err-soft); color: var(--err); border-color: var(--err); }
+.alert.warn { background: var(--warn-soft); color: var(--warn); border-color: var(--warn); }
+.alert .btn { flex: none; }
+#krbForm input[type=text], #krbForm input[type=password] { width: 100%; max-width: 420px; }
+details > summary { cursor: pointer; }
 .warnings { margin: 0 0 16px; padding: 0; list-style: none; }
 .warnings li { background: var(--warn-soft); color: var(--warn); padding: 8px 12px; border-radius: 6px; margin-bottom: 6px; }
 

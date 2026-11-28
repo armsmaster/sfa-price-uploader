@@ -1,7 +1,7 @@
 services:
   price-to-sfa:
     build: .
-    image: price-to-sfa:1.1.0
+    image: price-to-sfa:1.2.0
     container_name: price-to-sfa
     restart: unless-stopped
     init: true
