@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 ROOT = Path(__file__).resolve().parents[2]
 
 

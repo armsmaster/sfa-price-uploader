@@ -1,7 +1,22 @@
+# Корпоративный контур: DOCKERHUB_MIRROR / DEBIAN_MIRROR / PIP_INDEX_URL / HTTP(S)_PROXY
+# задаются в .env (см. раздел «Корпоративный контур» в README).
 services:
   price-to-sfa:
-    build: .
-    image: price-to-sfa:1.2.0
+    build:
+      context: .
+      args:
+        DOCKERHUB_MIRROR: ${DOCKERHUB_MIRROR:-docker.io}
+        DEBIAN_MIRROR: ${DEBIAN_MIRROR:-}
+        DEBIAN_SECURITY_MIRROR: ${DEBIAN_SECURITY_MIRROR:-}
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+        PIP_TRUSTED_HOST: ${PIP_TRUSTED_HOST:-}
+        HTTP_PROXY: ${HTTP_PROXY:-}
+        HTTPS_PROXY: ${HTTPS_PROXY:-}
+        NO_PROXY: ${NO_PROXY:-}
+        http_proxy: ${HTTP_PROXY:-}
+        https_proxy: ${HTTPS_PROXY:-}
+        no_proxy: ${NO_PROXY:-}
+    image: price-to-sfa:1.3.0
     container_name: price-to-sfa
     restart: unless-stopped
     init: true

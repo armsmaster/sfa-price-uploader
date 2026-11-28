@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
@@ -11,6 +12,17 @@ import httpx
 from .config import Settings
 
 TIMEOUT = httpx.Timeout(20.0, connect=5.0)
+
+
+def api_uses_proxy() -> bool:
+    """API цен — внутренние адреса, поэтому HTTP(S)_PROXY из окружения по умолчанию игнорируем:
+    Docker Desktop подставляет в контейнеры свой прокси, и запросы к соседнему компьютеру
+    ушли бы в корпоративный прокси. API_USE_PROXY=1 — ходить через прокси (с учётом NO_PROXY)."""
+    return (os.environ.get("API_USE_PROXY") or "").strip().lower() in ("1", "true", "yes")
+
+
+def make_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(timeout=TIMEOUT, trust_env=api_uses_proxy())
 
 
 @dataclass
@@ -114,7 +126,7 @@ async def fetch_snapshot(settings: Settings, on_date: date | None = None,
     snap = Snapshot(on_date)
     params = {"date": on_date.isoformat()} if on_date else {}
     own = client is None
-    client = client or httpx.AsyncClient(timeout=TIMEOUT)
+    client = client or make_client()
     try:
         jobs = {}
         if "swaps" in sources:
